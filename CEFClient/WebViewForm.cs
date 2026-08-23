@@ -218,7 +218,22 @@ namespace CefClient
                         LogWriteLine(message);
                     });
                 }
-                browser.DownloadHandler = new DisableDownloadHandler();
+                //browser.DownloadHandler = new DisableDownloadHandler();
+                var downloadHandler = new TimedDownloadHandler(
+                    downloadDir: Path.Combine(cachePath, "_timed_downloads"),
+                    maxDownloadSeconds: 5,
+                    limitKbPerSecond: 100,
+                    fileExpireHours: 24,
+                    cleanupIntervalMinutes: 30
+                );
+                downloadHandler.FakeCompleted += (item, path) =>
+                {
+                    LogWriteLine("下载结束");
+                };
+
+                browser.DownloadHandler = downloadHandler;
+
+
                 browser.RequestHandler = new ExternalProtocolRequestHandler(message => LogWriteLine($"{message}"));
                 browser.LifeSpanHandler = new CefLifeSpanHandler();
                 browser.JsDialogHandler = new CefJsDialogHandler();
@@ -409,6 +424,33 @@ namespace CefClient
 
                                         }
                                         DspClickChanged();
+
+
+
+                                        var turls = ad.SelectToken("turl");
+                                        if (turls != null && turls.Count() > 0)
+                                        {
+                                            foreach (var turl in turls)
+                                            {
+
+                                                try
+                                                {
+                                                    var url = turl.Value<string>();
+                                                    await LoadPageAsync(browser, url);
+                                                    if (!url.Contains(".apk"))
+                                                    {
+                                                        browser.SendMouseMoveEvent(CommonHelper.RandomRange(50, 200), CommonHelper.RandomRange(50, 200));
+                                                    }
+                                                    LogWriteLine($"落地页[{task["id"]}]:{url}");
+                                                }
+                                                catch (Exception)
+                                                {
+
+                                                }
+
+                                            }
+                                        }
+
                                     }
                                     #endregion
 

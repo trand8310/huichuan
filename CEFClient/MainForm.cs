@@ -315,7 +315,7 @@ namespace CefClient
             Task.Run(async () =>
             {
                 var vast = JProperty.Parse(Properties.Resources.js_vast);
-                var task = ((JObject)JsonConvert.DeserializeObject(await GetTask("txtest")))["task"][0];
+                var task = ((JObject)JsonConvert.DeserializeObject(await GetTask("antest")))["task"][0];
                 var dev = ((JObject)JsonConvert.DeserializeObject(await GetDev("android")))["data"][0];
                 var referer = task["referer"].ToString();
                 var isProxyMode = false;
@@ -350,17 +350,13 @@ namespace CefClient
                 args["isProxyMode"] = isProxyMode;
                 args["isHiddenMode"] = false;
                 args["proxy_server"] = proxy_server?.Trim();
-                args["clickJump"] = false;
+                args["clickJump"] = true;
                 args["cacheIndex"] = "1";
                 args["url"] = null;
                 args["referer"] = referer;
                 args["os"] = 1;
                 args["isShowLog"] = true;
                 args["showDevTools"] = false;
-                args["useCacheImg"] = false;
-                args["useCacheVideo"] = false;
-                args["useCacheCss"] = false;
-                args["useCacheJS"] = false;
                 args["clearDataForOrigin"] = "local_storage";// "cache_storage,cookies,local_storage";
                 this.BeginInvoke(() =>
                 {

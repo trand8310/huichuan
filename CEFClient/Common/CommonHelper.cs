@@ -63,6 +63,9 @@ namespace CefClient.Common
                 Timeout = TimeSpan.FromSeconds(15)
             };
         }
-
+        public static int RandomRange(int min, int max)
+        {
+            return Random.Shared.Next(min, max);
+        }
     }
 }
