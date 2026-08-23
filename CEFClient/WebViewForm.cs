@@ -18,6 +18,8 @@ namespace CefClient
         private readonly JObject _args;
         private bool isHiddenMode = true;
         private bool isShowLog = false;
+        private readonly RequestContext requestContext;
+        private readonly ChromiumWebBrowser browser;
 
         #region  LogWrite
 
@@ -165,8 +167,8 @@ namespace CefClient
                 CachePath = string.Empty,
                 AcceptLanguageList = "zh-CN,zh;q=0.9",
             };
-            var requestContext = new RequestContext(requestContextSettings);
-            var browser = new ChromiumWebBrowser("about:blank", requestContext)
+            requestContext = new RequestContext(requestContextSettings);
+            browser = new ChromiumWebBrowser("about:blank", requestContext)
             {
                 BrowserSettings = browserSettings,
                 Size = new Size(browser_width, browser_height),
@@ -215,37 +217,21 @@ namespace CefClient
             Task.Run(async () =>
             {
                 var succeeded = false;
-                if (isProxyMode && !string.IsNullOrWhiteSpace(proxy_server))
-                {
-                    await SetRequestContextProxyAsync(requestContext, proxy_server, message =>
-                    {
-                        LogWriteLine(message);
-                    });
-                }
-                //browser.DownloadHandler = new DisableDownloadHandler();
-                var downloadHandler = new TimedDownloadHandler(
-                    downloadDir: Path.Combine(cachePath, "_timed_downloads"),
-                    maxDownloadSeconds: 5,
-                    limitKbPerSecond: 100,
-                    fileExpireHours: 24,
-                    cleanupIntervalMinutes: 30
-                );
-                downloadHandler.FakeCompleted += (item, path) =>
-                {
-                    LogWriteLine("下载结束");
-                };
-
-                browser.DownloadHandler = downloadHandler;
-
-
-                browser.RequestHandler = new ExternalProtocolRequestHandler(message => LogWriteLine($"{message}"));
-                browser.LifeSpanHandler = new CefLifeSpanHandler();
-                browser.JsDialogHandler = new CefJsDialogHandler();
-                await browser.WaitForInitialLoadAsync();
-                LogWriteLine("浏览器初始化完成");
-
                 try
                 {
+                    if (isProxyMode && !string.IsNullOrWhiteSpace(proxy_server))
+                    {
+                        var proxyConfigured = await SetRequestContextProxyAsync(requestContext, proxy_server, LogWriteLine);
+                        if (!proxyConfigured)
+                            throw new InvalidOperationException($"无法配置任务代理：{proxy_server}");
+                    }
+                    browser.DownloadHandler = new DisableDownloadHandler();
+                    browser.RequestHandler = new ExternalProtocolRequestHandler(message => LogWriteLine($"{message}"));
+                    browser.LifeSpanHandler = new CefLifeSpanHandler();
+                    browser.JsDialogHandler = new CefJsDialogHandler();
+                    await browser.WaitForInitialLoadAsync();
+                    LogWriteLine("浏览器初始化完成");
+
                     var task = _args.SelectToken("task")?.Value<JObject>()!;
                     var vast = _args.SelectToken("vast")?.Value<JObject>();
                     int totalPV = task.SelectToken("pv")?.Value<int>() ?? 1;
@@ -511,6 +497,13 @@ namespace CefClient
         private void WebViewForm_Load(object sender, EventArgs e)
         {
 
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            browser.Dispose();
+            requestContext.Dispose();
+            base.OnFormClosed(e);
         }
     }
 }

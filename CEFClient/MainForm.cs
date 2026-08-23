@@ -139,9 +139,11 @@ namespace CefClient
 
                                 form.OnDspEventHandler += (s, e) => OnTaskDspHandler(taskId, 1, e);
                                 form.OnDspClickEventHandler += (s, e) => OnTaskDspHandler(taskId, 2, e);
-                                form.FormClosed += (s, arg) => OnTaskCountHandler(Interlocked.Decrement(ref taskCount));
-                                form.OnTaskCompleted += (s, succeeded) =>
+                                var succeeded = false;
+                                form.OnTaskCompleted += (s, result) => succeeded = result;
+                                form.FormClosed += (s, arg) =>
                                 {
+                                    OnTaskCountHandler(Interlocked.Decrement(ref taskCount));
                                     try { taskGate.Release(); } catch (ObjectDisposedException) { }
                                     SendTaskCompleted(requestId, taskId, succeeded, succeeded ? null : "浏览任务执行失败");
                                 };
@@ -167,9 +169,16 @@ namespace CefClient
                 }
                 else if (msgName.Equals(CefProtocol.Messages.Ping, StringComparison.Ordinal))
                 {
-                    var pong = CefProtocol.Create(CefProtocol.Messages.Pong, clientId: clientId);
-                    pong["RequestId"] = CefProtocol.GetRequestId(message);
-                    SendTaskMsgHandler(pong.ToString(Formatting.None));
+                    var requestId = CefProtocol.GetRequestId(message);
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((MethodInvoker)(() =>
+                        {
+                            var pong = CefProtocol.Create(CefProtocol.Messages.Pong, clientId: clientId);
+                            pong["RequestId"] = requestId;
+                            SendTaskMsgHandler(pong.ToString(Formatting.None));
+                        }));
+                    }
                 }
                 else if (msgName.Equals(CefProtocol.Messages.Stop, StringComparison.Ordinal))
                 {
