@@ -19,6 +19,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading.Channels;
 using System.Win32;
+using System.Windows.Forms;
 
 namespace MainClient
 {
@@ -317,10 +318,12 @@ namespace MainClient
                 var today = _aggregator.GetTodayHostSnapshot();
                 var taskSnapshot = _taskManager.Snapshot;
                 label_request.Text = $"请求数量:{host.Request}";
-                label_start.Text = $"提交数量:{host.Start}";
+                label_start.Text = $"提交数量:{host.Start} ({(host.Start / (double)host.Request):P2})";
                 label_dsp.Text = $"曝光数量:{host.Dsp}";
                 label_click.Text = $"点击数量:{host.Clickthrough} ({host.ClickRatio:P2})";
                 label_time.Text = $"运行时间:{FormatElapsed(taskSnapshot.RunElapsed)}";
+
+                toolStripStatusLabel2.Text = $"活动进程:{processOfList.Count}";
                 toolStripStatusLabel3.Text = $"请求总量:{today.Request}";
                 toolStripStatusLabel4.Text = $"提交总量:{today.Start}";
                 toolStripStatusLabel5.Text = $"曝光总量:{today.Dsp}";
@@ -964,7 +967,7 @@ namespace MainClient
 
             cts = new CancellationTokenSource();
             CancellationToken token = cts.Token;
-            _logger.LogInformation("应用将在 {IntervalMinutes} 分钟后自动重启", intervalMinutes);
+            //_logger.LogInformation("应用将在 {IntervalMinutes} 分钟后自动重启", intervalMinutes);
 
             _ = RestartAfterDelayAsync(intervalMinutes, token);
         }
@@ -1102,7 +1105,7 @@ namespace MainClient
             try
             {
                 Directory.CreateDirectory("./adx");
-                await System.IO.File.AppendAllTextAsync($"./adx/adx_{type}.json", $"{JsonConvert.SerializeObject(adx, Formatting.None)}{System.Environment.NewLine}");
+                await System.IO.File.AppendAllTextAsync($"./adx/adx_{System.DateTime.Today.ToString("yyyyMMdd")}_{type}.json", $"{JsonConvert.SerializeObject(adx, Formatting.None)}{System.Environment.NewLine}");
 
             }
             catch (Exception)
@@ -1479,7 +1482,13 @@ namespace MainClient
                 }
 
                 if (_appSettings.PersistAdx)
-                    await SaveAdx(adx!, 1);
+                {
+                    var all_adx = new JObject();
+                    all_adx["adx"] = adx;
+                    all_adx["dev"] = dev;
+                    await SaveAdx(all_adx!, 1);
+                }
+                  
 
                 var cacheIndex = $"s{processIndex}_{uv}";
                 var clickJump = await _aggregator.CanClickthroughAsync(parsed.TaskId, parsed.ClickRate);

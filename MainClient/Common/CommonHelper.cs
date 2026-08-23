@@ -69,8 +69,7 @@ namespace MainClient.Common
         /// <returns></returns>
         public static int RandomRange(int min, int max)
         {
-            int mod = max + Math.Abs(min) + 1;
-            return new Random(Guid.NewGuid().GetHashCode()).Next() % mod - Math.Abs(min);
+            return Random.Shared.Next(min, max);
         }
 
         public static void ClearAllErrorMsgDialog()

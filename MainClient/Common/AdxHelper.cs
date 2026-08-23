@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace MainClient.Common
@@ -371,6 +372,8 @@ namespace MainClient.Common
                 var ad_app_info = new JObject();
                 var request_id = Guid.NewGuid().ToString("N");
 
+                var hash_code = Math.Abs( realIp.GetHashCode());
+
 
                 bidRequest["request_id"] = request_id;
 
@@ -417,9 +420,13 @@ namespace MainClient.Common
                     }
                     ad_device_info["brand"] = dev["make"];
                     //ad_device_info["devid"] = dev["imei"];
-                    //ad_device_info["device"] = dev["imei"];
+                    ad_device_info["device"] = dev["model"];
+                    ad_device_info["dit"] = "";
+                    ad_device_info["hms_core_version"] = "";
+                    
+
                     ad_app_info["fr"] = "android";
-                    //ad_app_info["is_ssl"] = "1";
+                    ad_app_info["is_ssl"] = "1";
 
                 }
                 else if (os == OSType.IOS)
@@ -434,23 +441,27 @@ namespace MainClient.Common
                         ad_device_info["idfa_md5"] = CommonHelper.MD5Hash(idfa);
                     }
 
-                    ad_app_info["fr"] = "ios";
-                    //ad_app_info["is_ssl"] = "1";
+                    ad_app_info["fr"] = "iphone";
+                    ad_app_info["is_ssl"] = "1";
                 }
 
-                ad_device_info["is_jb"] = 2;
-                ad_device_info["access"] = "Wi-Fi";
+                ad_device_info["is_jb"] = 0;
+                ad_device_info["access"] = new string[] { "Wi-Fi", "4G" }[hash_code % 2];
+                ad_device_info["ag_version"] = "";
+                ad_device_info["aid"] = "";
+                ad_device_info["carrier"] = new string[] {
+                    "ChinaMobile", "ChinaMobile","ChinaMobile", "ChinaMobile", "ChinaMobile",
+                    "ChinaUnicom","ChinaUnicom","ChinaUnicom",
+                    "ChinaTelecom", "ChinaTelecom" }[hash_code % 10];
 
                 ad_app_info["app_name"] = adParam.SelectToken("ad_app_info.app_name").Value<string>();
                 ad_app_info["pkg_name"] = adParam.SelectToken("ad_app_info.pkg_name").Value<string>();
                 ad_app_info["pkg_ver"] = adParam.SelectToken("ad_app_info.pkg_ver").Value<string>();
                 ad_app_info["category"] = adParam.SelectToken("ad_app_info.category");
                 ad_app_info["ua"] = dev["ua"].Value<string>();
-
-
-                //ad_app_info["app_country"] = "China";
-                //ad_app_info["lang"] = "zh_cn";
-                //ad_app_info["timezone"] = "Asia/Shanghai";
+                ad_app_info["app_country"] = "CN";
+                ad_app_info["lang"] = "zh";
+                ad_app_info["timezone"] = "Asia/Shanghai";
 
                 bidRequest["ad_device_info"] = ad_device_info;
                 bidRequest["ad_app_info"] = ad_app_info;
@@ -460,7 +471,7 @@ namespace MainClient.Common
                 {
                     var ad_gps_info = new JObject();
                     ad_gps_info["lat"] = ipLocation["lat"]?.Value<float>();
-                    ad_gps_info["lon"] = ipLocation["lon"]?.Value<float>();
+                    ad_gps_info["lng"] = ipLocation["lon"]?.Value<float>();
                     bidRequest["ad_gps_info"] = ad_gps_info;
                 }
                 #endregion
@@ -470,8 +481,8 @@ namespace MainClient.Common
                 ad_pos_info["slot_id"] = adParam.SelectToken("ad_pos_info.slot_id").Value<int>();
                 ad_pos_info["slot_type"] = adParam.SelectToken("ad_pos_info.slot_type").Value<int>();
                 ad_pos_info["req_cnt"] = adParam.SelectToken("ad_pos_info.req_cnt").Value<int>();
-                ad_pos_info["aw"] = dev["sw"].Value<int>();
-                ad_pos_info["ah"] = dev["sh"].Value<int>();
+                ad_pos_info["aw"] = adParam.SelectToken("ad_pos_info.aw").Value<int>();
+                ad_pos_info["ah"] = adParam.SelectToken("ad_pos_info.ah").Value<int>();
                 ad_pos_info["media_slot_id"] = adParam.SelectToken("ad_pos_info.media_slot_id")?.Value<string>() ?? "";
 
                 //"slot_id":       cfg["slot_id"],
@@ -482,7 +493,8 @@ namespace MainClient.Common
                 //"media_slot_id": cfg["media_slot_id"],
 
                 bidRequest["ad_pos_info"] = JArray.FromObject(new[] { ad_pos_info });
-
+                bidRequest["ad_user_info"] = new JObject();
+                //
                 #endregion
 
 

@@ -113,11 +113,11 @@ namespace MainClient
 
                                 process.Kill(entireProcessTree: true);
                                 terminatedProcessIds.Add(process.Id);
-                                logger.LogWarning(
-                                    "MainClient 启动清理残留进程：Name={ProcessName}, PID={ProcessId}, Pass={Pass}",
-                                    process.ProcessName,
-                                    process.Id,
-                                    pass);
+                                //logger.LogWarning(
+                                //    "MainClient 启动清理残留进程：Name={ProcessName}, PID={ProcessId}, Pass={Pass}",
+                                //    process.ProcessName,
+                                //    process.Id,
+                                //    pass);
                             }
                             catch (InvalidOperationException)
                             {
@@ -139,9 +139,9 @@ namespace MainClient
                     Thread.Sleep(300);
             }
 
-            logger.LogInformation(
-                "MainClient 启动残留进程清理完成，共终止 {ProcessCount} 个进程",
-                terminatedProcessIds.Count);
+            //logger.LogInformation(
+            //    "MainClient 启动残留进程清理完成，共终止 {ProcessCount} 个进程",
+            //    terminatedProcessIds.Count);
         }
 
         private static int SafeGetProcessId(Process process)
