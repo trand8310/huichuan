@@ -24,6 +24,7 @@ namespace CefClient
         public event EventHandler<string> OnLogEventHandler;
         public event EventHandler<int> OnDspEventHandler;
         public event EventHandler<int> OnDspClickEventHandler;
+        public event EventHandler<bool>? OnTaskCompleted;
 
         private void DspChanged(int count = 1)
         {
@@ -159,6 +160,8 @@ namespace CefClient
             };
             var requestContextSettings = new RequestContextSettings
             {
+                // A fresh in-memory context per LOAD prevents cookies and local storage
+                // from leaking between tasks while retaining the long-lived Cef process.
                 CachePath = string.Empty,
                 AcceptLanguageList = "zh-CN,zh;q=0.9",
             };
@@ -211,6 +214,7 @@ namespace CefClient
 
             Task.Run(async () =>
             {
+                var succeeded = false;
                 if (isProxyMode && !string.IsNullOrWhiteSpace(proxy_server))
                 {
                     await SetRequestContextProxyAsync(requestContext, proxy_server, message =>
@@ -303,6 +307,8 @@ namespace CefClient
                                 mobile: false,
                                 scale: 1.0);
                         }
+                        if (!string.IsNullOrWhiteSpace(ua) && os is not 1 and not 2)
+                            await devToolsClient.Emulation.SetUserAgentOverrideAsync(userAgent: ua);
                         //url_macro_process
 
 
@@ -419,6 +425,7 @@ namespace CefClient
                     LogWriteLine($"vast[{task["id"]}]:操作完成");
                     await TaskDelay(sleep, "关闭浏览器");
                     LogWriteLine($"vast[{task["id"]}]:任务结束");
+                    succeeded = true;
                 }
                 catch (Exception ex)
                 {
@@ -426,6 +433,7 @@ namespace CefClient
                 }
                 finally
                 {
+                    OnTaskCompleted?.Invoke(this, succeeded);
                     TaskEnd();
                 }
             });
