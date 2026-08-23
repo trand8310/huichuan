@@ -12,7 +12,9 @@ namespace MainClient.Scheduler
 
         public Func<ChannelWriter<JToken>, CancellationToken, Task> Producer { get; set; } = default!;
 
-        public Func<int, JToken, CancellationToken, Task> Consumer { get; set; } = default!;
+        public Func<int, JToken, CancellationToken, Task>? Consumer { get; set; }
+
+        public Func<int, CancellationToken, Task<ITaskConsumerWorker>>? ConsumerFactory { get; set; }
 
         public CancellationToken ExternalToken { get; set; } = default;
     }
@@ -316,8 +318,11 @@ namespace MainClient.Scheduler
             if (startOptions.Producer == null)
                 throw new ArgumentNullException(nameof(startOptions.Producer));
 
-            if (startOptions.Consumer == null)
-                throw new ArgumentNullException(nameof(startOptions.Consumer));
+            if (startOptions.Consumer == null && startOptions.ConsumerFactory == null)
+                throw new ArgumentException("必须提供 Consumer 或 ConsumerFactory。", nameof(startOptions));
+
+            if (startOptions.Consumer != null && startOptions.ConsumerFactory != null)
+                throw new ArgumentException("Consumer 和 ConsumerFactory 不能同时提供。", nameof(startOptions));
 
             lock (_syncRoot)
             {
@@ -340,11 +345,7 @@ namespace MainClient.Scheduler
                 startOptions = _startOptions;
             }
 
-            Start(
-                consumerCount: startOptions.ConsumerCount,
-                producer: startOptions.Producer,
-                consumer: startOptions.Consumer,
-                externalToken: startOptions.ExternalToken);
+            StartCore(startOptions);
 
             return Task.CompletedTask;
         }
@@ -363,6 +364,23 @@ namespace MainClient.Scheduler
 
             if (consumer == null)
                 throw new ArgumentNullException(nameof(consumer));
+
+            StartCore(new TaskDispatchStartOptions
+            {
+                ConsumerCount = consumerCount,
+                Producer = producer,
+                Consumer = consumer,
+                ExternalToken = externalToken
+            });
+        }
+
+        private void StartCore(TaskDispatchStartOptions startOptions)
+        {
+            var consumerCount = startOptions.ConsumerCount;
+            var producer = startOptions.Producer;
+            var consumer = startOptions.Consumer;
+            var consumerFactory = startOptions.ConsumerFactory;
+            var externalToken = startOptions.ExternalToken;
 
             lock (_syncRoot)
             {
@@ -415,9 +433,9 @@ namespace MainClient.Scheduler
                 {
                     int consumerId = i;
 
-                    var task = Task.Run(
-                        () => RunConsumerLoopAsync(consumerId, consumer, token),
-                        CancellationToken.None);
+                    var task = Task.Run(() => consumerFactory is not null
+                        ? RunScopedConsumerLoopAsync(consumerId, consumerFactory, token)
+                        : RunConsumerLoopAsync(consumerId, consumer!, token), CancellationToken.None);
 
                     _consumerTasks.Add(task);
                 }
@@ -457,6 +475,26 @@ namespace MainClient.Scheduler
                     $"TaskDispatchManager 已启动，consumerCount={consumerCount}, capacity={_options.Capacity}");
 
                 RaiseStatisticsChanged();
+            }
+        }
+
+        private async Task RunScopedConsumerLoopAsync(
+            int consumerId,
+            Func<int, CancellationToken, Task<ITaskConsumerWorker>> consumerFactory,
+            CancellationToken token)
+        {
+            ITaskConsumerWorker? worker = null;
+            try
+            {
+                TryLog(DispatchLogLevel.Info, $"Consumer-{consumerId}", "Consumer 作用域正在初始化。");
+                worker = await consumerFactory(consumerId, token).ConfigureAwait(false);
+                await RunConsumerLoopAsync(consumerId, (_, item, ct) => worker.ExecuteAsync(item, ct), token)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                if (worker is not null)
+                    await worker.DisposeAsync().ConfigureAwait(false);
             }
         }
 

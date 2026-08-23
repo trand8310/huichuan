@@ -3,10 +3,10 @@ namespace MainClient.Infrastructure
 {
     public class AppSettings
     {
-        public string ProxyIpUrl { get; set; }
-        public string TaskApiUrl { get; set; }
-        public string UpdateApiUrl { get; set; }
-        public string DevApiUrl { get; set; }
+        public string ProxyIpUrl { get; set; } = string.Empty;
+        public string TaskApiUrl { get; set; } = string.Empty;
+        public string UpdateApiUrl { get; set; } = string.Empty;
+        public string DevApiUrl { get; set; } = string.Empty;
 
         /// <summary>
         /// 任务提取间隔
@@ -30,7 +30,7 @@ namespace MainClient.Infrastructure
         /// </summary>
         public int PageLoadTimeout { get; set; }
 
-        public string TaskName { get; set; }
+        public string TaskName { get; set; } = string.Empty;
         public bool IsHiddenMode { get; set; }
         public bool IsProxyMode { get; set; }
         public bool IsRealIp { get; set; }
@@ -43,8 +43,8 @@ namespace MainClient.Infrastructure
         public int MainProcessResetIntervalMinutes { get; set; }
         public int SubResetTimeout { get; set; }
         public bool SendSms { get; set; }
-        public string SmsName { get; set; }
-        public string SmsPhone { get; set; }
+        public string SmsName { get; set; } = string.Empty;
+        public string SmsPhone { get; set; } = string.Empty;
         public int SendSmsTimeout { get; set; }
         public int UsingDevIndex { get; set; }
         public bool CheckIp { get; set; }
@@ -57,5 +57,11 @@ namespace MainClient.Infrastructure
         public bool UVsTriggerOne { get;set; }
 
         public bool PersistAdx { get;set; }
+
+        public int CefTaskTimeoutSeconds { get; set; } = 120;
+        public int CefHealthCheckTimeoutSeconds { get; set; } = 5;
+        public int CefMaxTasksPerProcess { get; set; } = 500;
+        public int CefMaxConsecutiveFailures { get; set; } = 3;
+        public int CefMaxMemoryMb { get; set; } = 1024;
     }
 }

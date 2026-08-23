@@ -39,6 +39,7 @@ namespace MainClient
         private readonly ProxyTester _ipTester;
         private readonly CopyDataMessageQueue messageQueue;
         private readonly TaskMetricsService _aggregator;
+        private readonly ConcurrentDictionary<string, TaskCompletionSource<CefResponse>> _pendingCefResponses = new();
 
 
 
@@ -103,7 +104,7 @@ namespace MainClient
                 // 生产者方法
                 Producer = ProducerAsync,
                 // 消费者方法
-                Consumer = ConsumerAsync
+                ConsumerFactory = CreateConsumerWorkerAsync
             });
             _taskManager.StateChanged += TaskManager_StateChanged;
             _taskManager.LogEmitted += TaskManager_LogEmitted;
@@ -445,71 +446,10 @@ namespace MainClient
         /// 安全消费 Channel 中的任务。
         /// 主要职责仅保留：读取任务、确保子进程存在、处理任务、回收子进程。
         /// </summary>
-        public async Task ConsumerAsync(
-        int consumerId,
-        JToken task,
-        CancellationToken token)
+        private Task<ITaskConsumerWorker> CreateConsumerWorkerAsync(int consumerId, CancellationToken token)
         {
-            ClientRuntime? runtime = null;
-            var processLifetime = GetProcessLifetime();
-            try
-            {
-                runtime = await EnsureClientRuntimeAsync(
-                    runtime,
-                    consumerId,
-                    token);
-
-                if (runtime is null)
-                {
-                    LogWriteLine($"消费者[{consumerId}]无法启动 CefClient，跳过任务。");
-                    return;
-                }
-
-                await ProcessOneTaskAsync(
-                    task,
-                    runtime,
-                    consumerId,
-                    processLifetime,
-                    token);
-
-                if (HasExceededLifetime(runtime, processLifetime))
-                {
-                    await StopClientRuntimeAsync(
-                        runtime,
-                        $"运行时间超过 {processLifetime}");
-
-                    runtime = null;
-                }
-                else if (!IsProcessAlive(runtime.Process))
-                {
-                    await StopClientRuntimeAsync(runtime, "子进程已经退出");
-                    runtime = null;
-                }
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-
-            }
-            catch (Exception ex)
-            {
-                // 不要只记录 ex.Message，否则会丢失堆栈和内部异常。
-                LogWriteLine($"消费者[{consumerId}]处理任务异常：{ex}");
-
-                if (runtime is not null && !IsProcessAlive(runtime.Process))
-                {
-                    await StopClientRuntimeAsync(runtime, "异常后发现子进程不可用");
-                    runtime = null;
-                }
-            }
-            finally
-            {
-                if (runtime is not null)
-                {
-                    await StopClientRuntimeAsync(runtime, "消费者退出");
-                }
-            }
-            return;
-
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult<ITaskConsumerWorker>(new CefConsumerWorker(this, consumerId));
         }
         #endregion
 
@@ -681,15 +621,29 @@ namespace MainClient
                 }
 
             }
+            else if (msgName.Equals(CefProtocol.Messages.Pong, StringComparison.Ordinal) ||
+                     msgName.Equals(CefProtocol.Messages.TaskCompleted, StringComparison.Ordinal))
+            {
+                var requestId = CefProtocol.GetRequestId(message);
+                if (!string.IsNullOrWhiteSpace(requestId) &&
+                    _pendingCefResponses.TryRemove(requestId, out var completion))
+                {
+                    var succeeded = msgName == CefProtocol.Messages.Pong ||
+                        message.SelectToken("Data.Succeeded")?.Value<bool>() == true;
+                    completion.TrySetResult(new CefResponse(
+                        succeeded,
+                        message.SelectToken("Data.Error")?.Value<string>()));
+                }
+            }
         }
 
-        private static void SendCefLoadMessage(ConsumerModel consumer, JObject args)
+        private static void SendCefMessage(ConsumerModel consumer, JObject message)
         {
-            var message = CefProtocol.Serialize(CefProtocol.Messages.Load, args);
-            byte[] buffer = Encoding.Default.GetBytes(message);
+            var serialized = message.ToString(Formatting.None);
+            byte[] buffer = Encoding.Default.GetBytes(serialized);
             COPYDATASTRUCT cds;
             cds.dwData = (IntPtr)CefProtocol.CopyDataId;
-            cds.lpData = message;
+            cds.lpData = serialized;
             cds.cbData = buffer.Length + 1;
             const uint abortIfHung = 0x0002;
             var sent = Win32Api.SendMessageTimeout(
@@ -702,6 +656,31 @@ namespace MainClient
                 out var handled);
             if (sent == IntPtr.Zero || handled == IntPtr.Zero)
                 throw new TimeoutException($"向 CefClient 窗口 {consumer.ClientWindowHandle} 发送消息失败、超时或被拒绝。");
+        }
+
+        private async Task<CefResponse> SendCefRequestAsync(
+            ClientRuntime runtime,
+            string messageName,
+            JToken? data,
+            TimeSpan timeout,
+            CancellationToken token)
+        {
+            var requestId = Guid.NewGuid().ToString("N");
+            var completion = new TaskCompletionSource<CefResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_pendingCefResponses.TryAdd(requestId, completion))
+                throw new InvalidOperationException($"重复的 Cef 请求 ID：{requestId}");
+
+            var message = CefProtocol.Create(messageName, data, runtime.ClientId);
+            message["RequestId"] = requestId;
+            try
+            {
+                SendCefMessage(runtime.Consumer, message);
+                return await completion.Task.WaitAsync(timeout, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _pendingCefResponses.TryRemove(requestId, out _);
+            }
         }
 
 
@@ -807,6 +786,7 @@ namespace MainClient
                  {
                      try
                      {
+                         ValidateDispatchSettings();
                          await _taskManager.StartAsync();
                          _logger.LogInformation("应用由定时重启启动，任务调度已自动开始");
                      }
@@ -1049,6 +1029,8 @@ namespace MainClient
             btnStartStop.Enabled = false;
             try
             {
+                if (_taskManager.State == RunnerState.Stopped)
+                    ValidateDispatchSettings();
                 await _taskManager.ToggleAsync(new TaskDispatchStopOptions
                 {
                     Timeout = TimeSpan.FromSeconds(8),
@@ -1068,6 +1050,28 @@ namespace MainClient
             {
                 RefreshStartStopButton(_taskManager.State);
             }
+        }
+
+        private void ValidateDispatchSettings()
+        {
+            if (_appSettings.MaxConcurrency <= 0)
+                throw new InvalidOperationException("最大并发数必须大于 0。");
+            if (string.IsNullOrWhiteSpace(_appSettings.TaskApiUrl) ||
+                !Uri.TryCreate(_appSettings.TaskApiUrl, UriKind.Absolute, out _))
+                throw new InvalidOperationException("任务接口地址不能为空且必须是绝对 URL。");
+            if (string.IsNullOrWhiteSpace(_appSettings.DevApiUrl) ||
+                !Uri.TryCreate(_appSettings.DevApiUrl, UriKind.Absolute, out _))
+                throw new InvalidOperationException("设备接口地址不能为空且必须是绝对 URL。");
+            if (_appSettings.IsProxyMode && string.IsNullOrWhiteSpace(_appSettings.ProxyIpUrl))
+                throw new InvalidOperationException("代理模式下必须配置代理 IP 接口。");
+            if (_appSettings.CefTaskTimeoutSeconds < 10)
+                throw new InvalidOperationException("Cef 任务超时不能小于 10 秒。");
+            if (_appSettings.CefHealthCheckTimeoutSeconds <= 0)
+                throw new InvalidOperationException("Cef 健康检查超时必须大于 0 秒。");
+            if (_appSettings.CefMaxTasksPerProcess <= 0)
+                throw new InvalidOperationException("单个 Cef 进程的最大任务数必须大于 0。");
+            if (_appSettings.CefMaxConsecutiveFailures <= 0)
+                throw new InvalidOperationException("Cef 连续失败轮换阈值必须大于 0。");
         }
         private void buttonClear_Click(object sender, EventArgs e)
         {
@@ -1125,6 +1129,120 @@ namespace MainClient
             Process Process,
             ConsumerModel Consumer,
             DateTime StartedUtc);
+
+        private sealed record CefResponse(bool Succeeded, string? Error);
+
+        private sealed class CefConsumerWorker : ITaskConsumerWorker
+        {
+            private readonly MainForm owner;
+            private readonly int consumerId;
+            private readonly TimeSpan processLifetime;
+            private ClientRuntime? runtime;
+            private int completedTasks;
+            private int consecutiveFailures;
+
+            public CefConsumerWorker(MainForm owner, int consumerId)
+            {
+                this.owner = owner;
+                this.consumerId = consumerId;
+                processLifetime = owner.GetProcessLifetime();
+            }
+
+            public async Task ExecuteAsync(JToken task, CancellationToken cancellationToken)
+            {
+                await EnsureHealthyRuntimeAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await owner.ProcessOneTaskAsync(task, runtime!, consumerId, processLifetime, cancellationToken)
+                        .ConfigureAwait(false);
+                    completedTasks++;
+                    consecutiveFailures = 0;
+                }
+                catch (Exception ex)
+                {
+                    consecutiveFailures++;
+                    if (runtime is not null &&
+                        (!IsProcessAlive(runtime.Process) ||
+                         ex is TimeoutException ||
+                         consecutiveFailures >= Math.Max(1, owner._appSettings.CefMaxConsecutiveFailures)))
+                    {
+                        await RecycleAsync("连续失败或进程失效").ConfigureAwait(false);
+                    }
+                    throw;
+                }
+
+                if (runtime is not null &&
+                    (HasExceededLifetime(runtime, processLifetime) ||
+                     completedTasks >= Math.Max(1, owner._appSettings.CefMaxTasksPerProcess) ||
+                     HasExceededMemoryLimit(runtime.Process)))
+                {
+                    await RecycleAsync("达到进程轮换条件").ConfigureAwait(false);
+                }
+            }
+
+            private bool HasExceededMemoryLimit(Process process)
+            {
+                var limitMb = owner._appSettings.CefMaxMemoryMb;
+                if (limitMb <= 0)
+                    return false;
+                try
+                {
+                    process.Refresh();
+                    return process.WorkingSet64 >= (long)limitMb * 1024 * 1024;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or System.ComponentModel.Win32Exception)
+                {
+                    return true;
+                }
+            }
+
+            private async Task EnsureHealthyRuntimeAsync(CancellationToken token)
+            {
+                if (runtime is not null && IsProcessAlive(runtime.Process))
+                {
+                    try
+                    {
+                        var response = await owner.SendCefRequestAsync(
+                            runtime,
+                            CefProtocol.Messages.Ping,
+                            null,
+                            TimeSpan.FromSeconds(Math.Max(1, owner._appSettings.CefHealthCheckTimeoutSeconds)),
+                            token).ConfigureAwait(false);
+                        if (response.Succeeded)
+                            return;
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        owner.LogWriteLine($"消费者[{consumerId}]健康检查失败：{ex.Message}");
+                    }
+                    await RecycleAsync("健康检查失败").ConfigureAwait(false);
+                }
+
+                runtime = await owner.EnsureClientRuntimeAsync(null, consumerId, token).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException($"消费者[{consumerId}]无法启动 CefClient。");
+                completedTasks = 0;
+                consecutiveFailures = 0;
+            }
+
+            private async Task RecycleAsync(string reason)
+            {
+                if (runtime is null)
+                    return;
+                var oldRuntime = runtime;
+                runtime = null;
+                await owner.StopClientRuntimeAsync(oldRuntime, reason).ConfigureAwait(false);
+                completedTasks = 0;
+            }
+
+            public async ValueTask DisposeAsync()
+            {
+                await RecycleAsync("消费者作用域退出").ConfigureAwait(false);
+            }
+        }
 
         private sealed record ParsedTask(
             int TaskId,
@@ -1509,15 +1627,21 @@ namespace MainClient
                     ["url"] = parsed.Url,
                     ["referer"] = string.Empty,
                     ["os"] = (int)os,
-                    ["clearDataForOrigin"] = "local_storage",
                     ["pageLoadingTimeout"] = _appSettings.PageLoadTimeout,
                     ["uv"] = uv
                 };
 
                 args["clickJump"] = clickJump;
-                SendCefLoadMessage(runtime.Consumer, args);
-
                 _aggregator.EnqueueTaskState(new TrafficTaskStateEvent(parsed.TaskId, TrafficTaskStateKind.Start, 1));
+                var completion = await SendCefRequestAsync(
+                    runtime,
+                    CefProtocol.Messages.Load,
+                    args,
+                    TimeSpan.FromSeconds(Math.Max(10, _appSettings.CefTaskTimeoutSeconds)),
+                    token);
+                if (!completion.Succeeded)
+                    throw new InvalidOperationException($"CefClient 执行任务失败：{completion.Error}");
+
                 var ctr = (await _aggregator.GetClickRatioAsync(parsed.TaskId, parsed.ClickRate)) * 100;
 
                 LogWriteLine(
@@ -1886,7 +2010,25 @@ namespace MainClient
                         $"清理进程：PID={process.Id}, reason={reason}, " +
                         $"path={runtime.ExecutablePath}");
 
-                    process.Kill(entireProcessTree: true);
+                    try
+                    {
+                        SendCefMessage(runtime.Consumer, CefProtocol.Create(
+                            CefProtocol.Messages.Stop,
+                            clientId: runtime.ClientId));
+                        using var gracefulCts = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+                        await process.WaitForExitAsync(gracefulCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (IsProcessAlive(process))
+                            process.Kill(entireProcessTree: true);
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException)
+                    {
+                        LogWriteLine($"优雅关闭 CefClient 失败，将强制终止：{ex.Message}");
+                        if (IsProcessAlive(process))
+                            process.Kill(entireProcessTree: true);
+                    }
 
                     using var timeoutCts =
                         new CancellationTokenSource(TimeSpan.FromSeconds(5));

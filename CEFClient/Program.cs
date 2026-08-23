@@ -29,13 +29,11 @@ namespace CefClient
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (sender, e) =>
             {
-                Debug.WriteLine("ThreadException");
-                // TODO: 这里接你的日志
+                ClientLog.Write("未处理的 UI 线程异常", e.Exception);
             };
             AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
             {
-                Debug.WriteLine("UnhandledException");
-                // TODO: 这里接你的日志
+                ClientLog.Write("未处理的应用程序异常", e.ExceptionObject as Exception);
             };
             AppDomain.CurrentDomain.FirstChanceException += (sender, e) =>
             {
@@ -100,6 +98,7 @@ namespace CefClient
                 }
                 catch (Exception ex)
                 {
+                    ClientLog.Write("Cef shutdown error", ex);
                     Debug.WriteLine($"Cef shutdown error: {ex}");
                 }
             }
