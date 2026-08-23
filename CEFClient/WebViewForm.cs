@@ -416,6 +416,33 @@ namespace CefClient
 
                                         }
                                         DspClickChanged();
+
+
+
+                                        var turls = ad.SelectToken("turl");
+                                        if (turls != null && turls.Count() > 0)
+                                        {
+                                            foreach (var turl in turls)
+                                            {
+
+                                                try
+                                                {
+                                                    var url = turl.Value<string>();
+                                                    await LoadPageAsync(browser, url);
+                                                    if (!url.Contains(".apk"))
+                                                    {
+                                                        browser.SendMouseMoveEvent(CommonHelper.RandomRange(50, 200), CommonHelper.RandomRange(50, 200));
+                                                    }
+                                                    LogWriteLine($"落地页[{task["id"]}]:{url}");
+                                                }
+                                                catch (Exception)
+                                                {
+
+                                                }
+
+                                            }
+                                        }
+
                                     }
                                     #endregion
 
