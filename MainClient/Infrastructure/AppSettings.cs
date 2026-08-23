@@ -63,5 +63,6 @@ namespace MainClient.Infrastructure
         public int CefMaxTasksPerProcess { get; set; } = 500;
         public int CefMaxConsecutiveFailures { get; set; } = 3;
         public int CefMaxMemoryMb { get; set; } = 1024;
+        public int CefMaxConcurrentViews { get; set; } = 4;
     }
 }

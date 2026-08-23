@@ -16,7 +16,7 @@ namespace CefClient
         private string clientId = string.Empty;
         private int taskCount = 0;
         private readonly CopyDataMessageQueue messageQueue;
-        private readonly SemaphoreSlim taskGate = new(1, 1);
+        private readonly SemaphoreSlim taskGate;
 
 
         #region  LogWrite
@@ -238,6 +238,14 @@ namespace CefClient
 
         public MainForm()
         {
+            var maxConcurrentViews = Math.Max(
+                1,
+                int.TryParse(
+                    CefProtocol.GetArgument(Environment.GetCommandLineArgs(), "--max-concurrent-views"),
+                    out var configuredMaxConcurrentViews)
+                    ? configuredMaxConcurrentViews
+                    : 1);
+            taskGate = new SemaphoreSlim(maxConcurrentViews, maxConcurrentViews);
             messageQueue = new CopyDataMessageQueue(
                 ResolveMessage,
                 exception => ClientLog.Write("处理 WM_COPYDATA 失败", exception));

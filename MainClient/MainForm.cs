@@ -1072,6 +1072,8 @@ namespace MainClient
                 throw new InvalidOperationException("单个 Cef 进程的最大任务数必须大于 0。");
             if (_appSettings.CefMaxConsecutiveFailures <= 0)
                 throw new InvalidOperationException("Cef 连续失败轮换阈值必须大于 0。");
+            if (_appSettings.CefMaxConcurrentViews <= 0)
+                throw new InvalidOperationException("单个 CefClient 的并发 WebViewForm 数必须大于 0。");
         }
         private void buttonClear_Click(object sender, EventArgs e)
         {
@@ -1433,6 +1435,7 @@ namespace MainClient
             startInfo.ArgumentList.Add($"clientId={clientId}");
             startInfo.ArgumentList.Add($"--consumer-id={processIndex}");
             startInfo.ArgumentList.Add($"--runtime-root={runtimeRoot}");
+            startInfo.ArgumentList.Add($"--max-concurrent-views={Math.Max(1, _appSettings.CefMaxConcurrentViews)}");
             return startInfo;
         }
 
@@ -1496,39 +1499,72 @@ namespace MainClient
             var uvIntervalMs = Math.Max(0, _appSettings.UvExecutionIntervalMs);
             var ipDeadline = DateTime.UtcNow.AddSeconds(ipTtlSeconds);
 
-            for (var uv = 0; uv < parsed.TotalUv; uv++)
+            var maxConcurrentViews = Math.Max(1, _appSettings.CefMaxConcurrentViews);
+            var inFlight = new List<Task<Exception?>>();
+            Exception? firstFailure = null;
+
+            try
             {
-                token.ThrowIfCancellationRequested();
-
-                if (!IsProcessAlive(runtime.Process) || HasExceededLifetime(runtime, processLifetime))
+                for (var uv = 0; uv < parsed.TotalUv; uv++)
                 {
-                    LogWriteLine($"停止任务[{parsed.TaskId}_{processIndex}]：客户端不可用或已到重启时间。");
-                    break;
-                }
+                    token.ThrowIfCancellationRequested();
 
-                var triggeredClick = await ExecuteUvAsync(uv);
+                    if (!IsProcessAlive(runtime.Process) || HasExceededLifetime(runtime, processLifetime))
+                    {
+                        LogWriteLine($"停止任务[{parsed.TaskId}_{processIndex}]：客户端不可用或已到重启时间。");
+                        break;
+                    }
 
-                if (_appSettings.UVsTriggerOne && triggeredClick)
-                {
-                    break;
+                    while (inFlight.Count >= maxConcurrentViews)
+                    {
+                        var completedTask = await Task.WhenAny(inFlight).ConfigureAwait(false);
+                        inFlight.Remove(completedTask);
+                        firstFailure ??= await completedTask.ConfigureAwait(false);
+                        if (firstFailure is not null)
+                            break;
+                    }
+
+                    if (firstFailure is not null)
+                        break;
+
+                    var dispatch = await DispatchUvAsync(uv);
+                    if (dispatch.Completion is not null)
+                        inFlight.Add(ObserveCompletionAsync(dispatch.Completion, uv));
+
+                    if (_appSettings.UVsTriggerOne && dispatch.TriggeredClick)
+                        break;
                 }
             }
+            catch (Exception ex)
+            {
+                firstFailure ??= ex;
+            }
 
-            async Task<bool> ExecuteUvAsync(int uv)
+            if (inFlight.Count > 0)
+            {
+                var results = await Task.WhenAll(inFlight).ConfigureAwait(false);
+                firstFailure ??= results.FirstOrDefault(error => error is not null);
+            }
+
+            token.ThrowIfCancellationRequested();
+            if (firstFailure is not null)
+                throw new InvalidOperationException("一个或多个 CefClient UV 执行失败。", firstFailure);
+
+            async Task<(bool TriggeredClick, Task<CefResponse>? Completion)> DispatchUvAsync(int uv)
             {
                 if (uv > 0 && uvIntervalMs > 0)
                 {
                     if (DateTime.UtcNow.AddMilliseconds(uvIntervalMs) > ipDeadline)
                     {
                         LogWriteLine($"跳过UV[{parsed.TaskId}_{processIndex}_{uv}]，" + $"预计执行时间超出IP有效期 {ipTtlSeconds}s。");
-                        return false;
+                        return (false, null);
                     }
                     await Task.Delay(uvIntervalMs, token);
                 }
 
                 if (DateTime.UtcNow > ipDeadline || !IsProcessAlive(runtime.Process))
                 {
-                    return false;
+                    return (false, null);
                 }
 
                 JObject dev;
@@ -1544,7 +1580,7 @@ namespace MainClient
                 catch (Exception ex)
                 {
                     LogWriteLine($"获取设备信息失败[{parsed.TaskId}_{processIndex}_{uv}]：{ex}");
-                    return false;
+                    return (false, null);
                 }
 
                 JObject? adx;
@@ -1576,7 +1612,7 @@ namespace MainClient
                     LogWriteLine(
                         $"请求广告失败[{parsed.TaskId}_{processIndex}_{uv}]：" +
                         $"{ex.Message}, proxy={network.ProxyServer}");
-                    return false;
+                    return (false, null);
                 }
 
                 if (!IsValidAdxResponse(adx, out var reason))
@@ -1584,7 +1620,7 @@ namespace MainClient
                     LogWriteLine(
                         $"请求广告[{parsed.TaskId}_{processIndex}_{uv}]没有有效填充，" +
                         $"reason={reason}, proxy={network.ProxyServer}, response={adx}");
-                    return false;
+                    return (false, null);
                 }
 
                 if (_appSettings.PersistAdx)
@@ -1596,7 +1632,7 @@ namespace MainClient
                         $"请求广告[{parsed.TaskId}_{processIndex}_{uv}]单价过低，" +
                         $"threshold={_appSettings.DspBidPrice}, " +
                         $"proxy={network.ProxyServer}");
-                    return false;
+                    return (false, null);
                 }
 
                 if (_appSettings.PersistAdx)
@@ -1633,14 +1669,12 @@ namespace MainClient
 
                 args["clickJump"] = clickJump;
                 _aggregator.EnqueueTaskState(new TrafficTaskStateEvent(parsed.TaskId, TrafficTaskStateKind.Start, 1));
-                var completion = await SendCefRequestAsync(
+                var completion = SendCefRequestAsync(
                     runtime,
                     CefProtocol.Messages.Load,
                     args,
                     TimeSpan.FromSeconds(Math.Max(10, _appSettings.CefTaskTimeoutSeconds)),
                     token);
-                if (!completion.Succeeded)
-                    throw new InvalidOperationException($"CefClient 执行任务失败：{completion.Error}");
 
                 var ctr = (await _aggregator.GetClickRatioAsync(parsed.TaskId, parsed.ClickRate)) * 100;
 
@@ -1654,7 +1688,23 @@ namespace MainClient
 
                 //statistics.Increment(TaskStatisticNames.Processed);
 
-                return clickJump;
+                return (clickJump, completion);
+            }
+
+            async Task<Exception?> ObserveCompletionAsync(Task<CefResponse> completion, int uv)
+            {
+                try
+                {
+                    var response = await completion.ConfigureAwait(false);
+                    return response.Succeeded
+                        ? null
+                        : new InvalidOperationException(
+                            $"CefClient UV[{parsed.TaskId}_{processIndex}_{uv}]执行失败：{response.Error}");
+                }
+                catch (Exception ex)
+                {
+                    return ex;
+                }
             }
         }
 
