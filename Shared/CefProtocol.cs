@@ -9,6 +9,7 @@ namespace Huichuan.Protocol;
 /// </summary>
 public static class CefProtocol
 {
+    public const int CurrentVersion = 2;
     public const int CopyDataId = 100;
 
     public static class Messages
@@ -21,19 +22,24 @@ public static class CefProtocol
         public const string TaskCount = "OnTaskCountHandler";
         public const string TaskDsp = "OnTaskDspHandler";
         public const string TaskLog = "OnTaskLogHandler";
+        public const string Ping = "PING";
+        public const string Pong = "PONG";
+        public const string TaskCompleted = "TASK_COMPLETED";
     }
 
     public static JObject Create(string message, JToken? data = null, string? clientId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
 
-        var envelope = new JObject { ["Msg"] = message };
+        var envelope = new JObject { ["Version"] = CurrentVersion, ["Msg"] = message };
         if (clientId is not null)
             envelope["ClientId"] = clientId;
         if (data is not null)
             envelope["Data"] = data;
         return envelope;
     }
+
+    public static string? GetRequestId(JObject envelope) => envelope.Value<string>("RequestId");
 
     public static string Serialize(string message, JToken? data = null, string? clientId = null) =>
         Create(message, data, clientId).ToString(Formatting.None);
