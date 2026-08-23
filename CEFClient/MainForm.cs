@@ -16,6 +16,7 @@ namespace CefClient
         private string clientId = string.Empty;
         private int taskCount = 0;
         private readonly CopyDataMessageQueue messageQueue;
+        private readonly SemaphoreSlim taskGate;
 
 
         #region  LogWrite
@@ -66,7 +67,10 @@ namespace CefClient
                 5000,
                 out var handled);
             if (sent == IntPtr.Zero || handled == IntPtr.Zero)
+            {
+                ClientLog.Write($"向 MainClient 窗口 {hMainWnd} 发送消息失败、超时或被拒绝。");
                 Debug.WriteLine($"向 MainClient 窗口 {hMainWnd} 发送消息失败、超时或被拒绝。");
+            }
         }
         private void OnTaskLogHandler(string message)
         {
@@ -109,36 +113,72 @@ namespace CefClient
                     return;
                 if (msgName.Equals(CefProtocol.Messages.Load, StringComparison.Ordinal))
                 {
+                    var requestId = CefProtocol.GetRequestId(message);
+                    if (string.IsNullOrWhiteSpace(requestId))
+                        return;
                     var args = (JObject)JsonConvert.DeserializeObject(message["Data"].ToString());
                     var taskId = args.SelectToken("task.id").Value<int>();
-                    OnTaskCountHandler(Interlocked.Increment(ref taskCount));
-                    this.BeginInvoke((MethodInvoker)(() =>
+                    if (!taskGate.Wait(0))
                     {
-                        var form = new WebViewForm(args, (s, e) =>
+                        SendTaskCompleted(requestId, taskId, false, "CefClient 正在执行其他任务");
+                        return;
+                    }
+                    OnTaskCountHandler(Interlocked.Increment(ref taskCount));
+                    try
+                    {
+                        this.BeginInvoke((MethodInvoker)(() =>
                         {
-                            OnTaskLogHandler(e);
-                        })
-                        {
-                            Size = new Size(960, 1000),
-                        };
+                            try
+                            {
+                                var form = new WebViewForm(args, (s, e) => OnTaskLogHandler(e))
+                                {
+                                    Size = new Size(960, 1000),
+                                };
 
                        // OnTaskLogHandler($"{Screen.PrimaryScreen.Bounds.Width}");
 
-                        form.OnDspEventHandler += (s, e) =>
-                        {
-                            OnTaskDspHandler(taskId, 1, e);
-                        };
-                        form.OnDspClickEventHandler += (s, e) =>
-                        {
-                            OnTaskDspHandler(taskId, 2, e);
-                        };
-                        form.FormClosed += (s, arg) =>
-                        {
-                            OnTaskCountHandler(Interlocked.Decrement(ref taskCount));
-                        };
+                                form.OnDspEventHandler += (s, e) => OnTaskDspHandler(taskId, 1, e);
+                                form.OnDspClickEventHandler += (s, e) => OnTaskDspHandler(taskId, 2, e);
+                                var succeeded = false;
+                                form.OnTaskCompleted += (s, result) => succeeded = result;
+                                form.FormClosed += (s, arg) =>
+                                {
+                                    OnTaskCountHandler(Interlocked.Decrement(ref taskCount));
+                                    try { taskGate.Release(); } catch (ObjectDisposedException) { }
+                                    SendTaskCompleted(requestId, taskId, succeeded, succeeded ? null : "浏览任务执行失败");
+                                };
 
-                        form.Show();
-                    }));
+                                form.Show();
+                            }
+                            catch (Exception ex)
+                            {
+                                try { taskGate.Release(); } catch (ObjectDisposedException) { }
+                                OnTaskCountHandler(Interlocked.Decrement(ref taskCount));
+                                SendTaskCompleted(requestId, taskId, false, ex.Message);
+                                ClientLog.Write("创建浏览任务窗口失败", ex);
+                            }
+                        }));
+                    }
+                    catch (Exception ex)
+                    {
+                        try { taskGate.Release(); } catch (ObjectDisposedException) { }
+                        OnTaskCountHandler(Interlocked.Decrement(ref taskCount));
+                        SendTaskCompleted(requestId, taskId, false, ex.Message);
+                        ClientLog.Write("调度浏览任务窗口失败", ex);
+                    }
+                }
+                else if (msgName.Equals(CefProtocol.Messages.Ping, StringComparison.Ordinal))
+                {
+                    var requestId = CefProtocol.GetRequestId(message);
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((MethodInvoker)(() =>
+                        {
+                            var pong = CefProtocol.Create(CefProtocol.Messages.Pong, clientId: clientId);
+                            pong["RequestId"] = requestId;
+                            SendTaskMsgHandler(pong.ToString(Formatting.None));
+                        }));
+                    }
                 }
                 else if (msgName.Equals(CefProtocol.Messages.Stop, StringComparison.Ordinal))
                 {
@@ -153,6 +193,16 @@ namespace CefClient
                 {
                     this.isHiddenMode = true;
                 }
+        }
+
+        private void SendTaskCompleted(string requestId, int taskId, bool succeeded, string? error)
+        {
+            var completed = CefProtocol.Create(
+                CefProtocol.Messages.TaskCompleted,
+                JObject.FromObject(new { TaskId = taskId, Succeeded = succeeded, Error = error }),
+                clientId);
+            completed["RequestId"] = requestId;
+            SendTaskMsgHandler(completed.ToString(Formatting.None));
         }
 
         private async Task StopAsync()
@@ -180,6 +230,7 @@ namespace CefClient
             }
             catch (Exception exception)
             {
+                ClientLog.Write("接收 WM_COPYDATA 失败", exception);
                 Debug.WriteLine($"接收 WM_COPYDATA 失败: {exception}");
                 m.Result = IntPtr.Zero;
             }
@@ -187,9 +238,17 @@ namespace CefClient
 
         public MainForm()
         {
+            var maxConcurrentViews = Math.Max(
+                1,
+                int.TryParse(
+                    CefProtocol.GetArgument(Environment.GetCommandLineArgs(), "--max-concurrent-views"),
+                    out var configuredMaxConcurrentViews)
+                    ? configuredMaxConcurrentViews
+                    : 1);
+            taskGate = new SemaphoreSlim(maxConcurrentViews, maxConcurrentViews);
             messageQueue = new CopyDataMessageQueue(
                 ResolveMessage,
-                exception => Debug.WriteLine($"处理 WM_COPYDATA 失败: {exception}"));
+                exception => ClientLog.Write("处理 WM_COPYDATA 失败", exception));
             InitializeComponent();
             var commandLineArgs = System.Environment.GetCommandLineArgs();
             foreach (var c in commandLineArgs)
@@ -217,6 +276,7 @@ namespace CefClient
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             messageQueue.Dispose();
+            taskGate.Dispose();
             base.OnFormClosed(e);
         }
 
