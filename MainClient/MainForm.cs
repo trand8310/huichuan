@@ -31,7 +31,7 @@ namespace MainClient
         private int _restartStarted;
 
         private readonly ILogger _logger;
-        private readonly AppSettings _appSettings;
+        public readonly AppSettings _appSettings;
         private readonly AppLaunchOptions _launchOptions;
         private readonly DevHelper _devHelper;
         private readonly AdxHelper _adxHelper;
@@ -637,7 +637,7 @@ namespace MainClient
             }
         }
 
-        private static void SendCefMessage(ConsumerModel consumer, JObject message)
+        public static void SendCefMessage(ConsumerModel consumer, JObject message)
         {
             var serialized = message.ToString(Formatting.None);
             byte[] buffer = Encoding.Default.GetBytes(serialized);
@@ -658,7 +658,7 @@ namespace MainClient
                 throw new TimeoutException($"向 CefClient 窗口 {consumer.ClientWindowHandle} 发送消息失败、超时或被拒绝。");
         }
 
-        private async Task<CefResponse> SendCefRequestAsync(
+        public async Task<CefResponse> SendCefRequestAsync(
             ClientRuntime runtime,
             string messageName,
             JToken? data,
@@ -1125,128 +1125,13 @@ namespace MainClient
             }
         }
 
-        private sealed record ClientRuntime(
-            string ClientId,
-            string ExecutablePath,
-            Process Process,
-            ConsumerModel Consumer,
-            DateTime StartedUtc);
 
-        private sealed record CefResponse(bool Succeeded, string? Error);
 
-        private sealed class CefConsumerWorker : ITaskConsumerWorker
-        {
-            private readonly MainForm owner;
-            private readonly int consumerId;
-            private readonly TimeSpan processLifetime;
-            private ClientRuntime? runtime;
-            private int completedTasks;
-            private int consecutiveFailures;
+        public sealed record CefResponse(bool Succeeded, string? Error);
 
-            public CefConsumerWorker(MainForm owner, int consumerId)
-            {
-                this.owner = owner;
-                this.consumerId = consumerId;
-                processLifetime = owner.GetProcessLifetime();
-            }
 
-            public async Task ExecuteAsync(JToken task, CancellationToken cancellationToken)
-            {
-                await EnsureHealthyRuntimeAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    await owner.ProcessOneTaskAsync(task, runtime!, consumerId, processLifetime, cancellationToken)
-                        .ConfigureAwait(false);
-                    completedTasks++;
-                    consecutiveFailures = 0;
-                }
-                catch (Exception ex)
-                {
-                    consecutiveFailures++;
-                    if (runtime is not null &&
-                        (!IsProcessAlive(runtime.Process) ||
-                         ex is TimeoutException ||
-                         consecutiveFailures >= Math.Max(1, owner._appSettings.CefMaxConsecutiveFailures)))
-                    {
-                        await RecycleAsync("连续失败或进程失效").ConfigureAwait(false);
-                    }
-                    throw;
-                }
 
-                if (runtime is not null &&
-                    (HasExceededLifetime(runtime, processLifetime) ||
-                     completedTasks >= Math.Max(1, owner._appSettings.CefMaxTasksPerProcess) ||
-                     HasExceededMemoryLimit(runtime.Process)))
-                {
-                    await RecycleAsync("达到进程轮换条件").ConfigureAwait(false);
-                }
-            }
-
-            private bool HasExceededMemoryLimit(Process process)
-            {
-                var limitMb = owner._appSettings.CefMaxMemoryMb;
-                if (limitMb <= 0)
-                    return false;
-                try
-                {
-                    process.Refresh();
-                    return process.WorkingSet64 >= (long)limitMb * 1024 * 1024;
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or System.ComponentModel.Win32Exception)
-                {
-                    return true;
-                }
-            }
-
-            private async Task EnsureHealthyRuntimeAsync(CancellationToken token)
-            {
-                if (runtime is not null && IsProcessAlive(runtime.Process))
-                {
-                    try
-                    {
-                        var response = await owner.SendCefRequestAsync(
-                            runtime,
-                            CefProtocol.Messages.Ping,
-                            null,
-                            TimeSpan.FromSeconds(Math.Max(1, owner._appSettings.CefHealthCheckTimeoutSeconds)),
-                            token).ConfigureAwait(false);
-                        if (response.Succeeded)
-                            return;
-                    }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        owner.LogWriteLine($"消费者[{consumerId}]健康检查失败：{ex.Message}");
-                    }
-                    await RecycleAsync("健康检查失败").ConfigureAwait(false);
-                }
-
-                runtime = await owner.EnsureClientRuntimeAsync(null, consumerId, token).ConfigureAwait(false)
-                    ?? throw new InvalidOperationException($"消费者[{consumerId}]无法启动 CefClient。");
-                completedTasks = 0;
-                consecutiveFailures = 0;
-            }
-
-            private async Task RecycleAsync(string reason)
-            {
-                if (runtime is null)
-                    return;
-                var oldRuntime = runtime;
-                runtime = null;
-                await owner.StopClientRuntimeAsync(oldRuntime, reason).ConfigureAwait(false);
-                completedTasks = 0;
-            }
-
-            public async ValueTask DisposeAsync()
-            {
-                await RecycleAsync("消费者作用域退出").ConfigureAwait(false);
-            }
-        }
-
-        private sealed record ParsedTask(
+        public sealed record ParsedTask(
             int TaskId,
             string Title,
             int TotalUv,
@@ -1256,7 +1141,7 @@ namespace MainClient
             JToken AdParam,
             JToken RawTask);
 
-        private sealed record NetworkContext(
+        public sealed record NetworkContext(
             string ProxyServer,
             string RealIp,
             JToken IpInfo);
@@ -1264,7 +1149,7 @@ namespace MainClient
 
 
 
-        private async Task<ClientRuntime?> EnsureClientRuntimeAsync(
+        public async Task<ClientRuntime?> EnsureClientRuntimeAsync(
             ClientRuntime? current,
             int processIndex,
             CancellationToken token)
@@ -1467,7 +1352,7 @@ namespace MainClient
             return false;
         }
 
-        private async Task ProcessOneTaskAsync(
+        public async Task ProcessOneTaskAsync(
             JToken task,
             ClientRuntime runtime,
             int processIndex,
@@ -1642,7 +1527,7 @@ namespace MainClient
                     all_adx["dev"] = dev;
                     await SaveAdx(all_adx!, 1);
                 }
-                  
+
 
                 var cacheIndex = $"s{processIndex}_{uv}";
                 var clickJump = await _aggregator.CanClickthroughAsync(parsed.TaskId, parsed.ClickRate);
@@ -1998,7 +1883,7 @@ namespace MainClient
             return true;
         }
 
-        private TimeSpan GetProcessLifetime()
+        public TimeSpan GetProcessLifetime()
         {
             var minutes = _appSettings.SubResetTimeout;
             if (minutes <= 0)
@@ -2010,7 +1895,7 @@ namespace MainClient
             return TimeSpan.FromSeconds(Math.Max(1, seconds));
         }
 
-        private static bool HasExceededLifetime(
+        public static bool HasExceededLifetime(
             ClientRuntime runtime,
             TimeSpan lifetime)
         {
@@ -2018,7 +1903,7 @@ namespace MainClient
                    DateTime.UtcNow - runtime.StartedUtc >= lifetime;
         }
 
-        private static bool IsProcessAlive(Process? process)
+        public static bool IsProcessAlive(Process? process)
         {
             if (process is null)
             {
@@ -2044,7 +1929,7 @@ namespace MainClient
 
         }
 
-        private async Task StopClientRuntimeAsync(
+        public async Task StopClientRuntimeAsync(
             ClientRuntime runtime,
             string reason)
         {
